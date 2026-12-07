@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jocray.github.io/ai-chat2fs/sitemap.xml
