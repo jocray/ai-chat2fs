@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/image/logo/ai-chat2fs.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Convert AI chat replies into local files, and pack local projects into AI prompts. 100% client-side, no backend required."
+    />
+    <meta name="theme-color" content="#171717" />
+    <meta property="og:title" content="AI Chat2FS" />
+    <meta
+      property="og:description"
+      content="Convert AI replies into files. Pack folders into AI prompts. 100% client-side."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://jocray.github.io/ai-chat2fs/" />
+    <meta
+      property="og:image"
+      content="https://jocray.github.io/ai-chat2fs/image/preview/ai-chat2fs-banner.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <title>AI Chat2FS</title>
+  </head>
+  <body>
+    <div class="app-shell" id="app-shell">
+      <!-- ================= Left sidebar ================= -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-top">
+          <div class="brand">
+            <img
+              src="/image/logo/ai-chat2fs.svg"
+              alt=""
+              class="brand-logo"
+              width="28"
+              height="28"
+              draggable="false"
+            />
+            <div class="brand-text">
+              <span class="brand-name" data-i18n="appTitle">AI Chat2FS</span>
+            </div>
+          </div>
+          <button
+            id="sidebar-collapse"
+            class="icon-btn"
+            type="button"
+            aria-label="Toggle sidebar"
+            aria-expanded="true"
+            data-i18n-aria="sidebarToggle"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M11 7l-5 5 5 5" />
+              <path d="M18 7l-5 5 5 5" />
+            </svg>
+          </button>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <button
+            class="nav-item tab-btn active"
+            data-tab="chat-to-folder"
+            type="button"
+            aria-current="page"
+          >
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="nav-label" data-i18n="tabChatToFolder">AI Reply → Folder</span>
+          </button>
+          <button class="nav-item tab-btn" data-tab="folder-to-chat" type="button">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="nav-label" data-i18n="tabFolderToChat">Folder → AI Prompt</span>
+          </button>
+          <div class="nav-divider" role="separator"></div>
+          <button id="new-session-btn" class="nav-item" type="button">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+            <span class="nav-label" data-i18n="newSession">New session</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-settings">
+            <button
+              id="theme-toggle"
+              class="icon-btn"
+              type="button"
+              aria-label="Toggle theme"
+              data-i18n-aria="themeToggle"
+            >☾</button>
+            <div class="lang-switch" role="group" aria-label="Language">
+              <button class="lang-btn active" data-lang="en" type="button">EN</button>
+              <button class="lang-btn" data-lang="ru" type="button">RU</button>
+            </div>
+          </div>
+          <a
+            class="lab-badge"
+            href="https://github.com/jocray/ai-chat2fs"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <img
+              src="/image/logo/jocray_symbol.png"
+              alt=""
+              class="lab-symbol"
+              width="16"
+              height="16"
+              draggable="false"
+            />
+            <span>JOCRAY Lab · GitHub</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M7 17L17 7" />
+              <path d="M8 7h9v9" />
+            </svg>
+          </a>
+          <p class="sidebar-note" data-i18n="footerTagline">
+            An independent tool by JOCRAY Lab · MIT License
+          </p>
+        </div>
+      </aside>
+
+      <div class="sidebar-scrim" id="sidebar-scrim" aria-hidden="true"></div>
+
+      <!-- ================= Workspace ================= -->
+      <div class="workspace">
+        <header class="topbar">
+          <button
+            id="sidebar-open"
+            class="icon-btn topbar-menu"
+            type="button"
+            aria-label="Open menu"
+            aria-expanded="false"
+            data-i18n-aria="openSidebar"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+          <span class="workspace-title" id="workspace-title">AI Reply → Folder</span>
+          <span class="topbar-spacer"></span>
+          <button
+            id="faq-btn"
+            class="faq-btn"
+            type="button"
+            aria-label="FAQ"
+            data-i18n-aria="faqButton"
+            aria-haspopup="dialog"
+            aria-controls="faq-modal"
+            aria-expanded="false"
+          >?</button>
+        </header>
+
+        <main class="workspace-body">
+          <!-- ========== Chat → Folder ========== -->
+          <section class="tab-panel active" data-panel="chat-to-folder" id="chat-panel">
+            <h2 class="sr-only" data-i18n="chatToFolderHeading">Paste the AI reply</h2>
+
+            <div class="composer-zone">
+              <div class="hero">
+                <img
+                  class="hero-logo"
+                  src="/image/logo/ai-chat2fs.svg"
+                  alt=""
+                  width="46"
+                  height="46"
+                  draggable="false"
+                />
+                <h2 class="hero-title" data-i18n="heroTitle">Turn AI replies into files?</h2>
+                <p class="hero-sub" data-i18n="chatToFolderHint">
+                  Paste a response from ChatGPT, Claude, DeepSeek or Qwen. Code blocks and file
+                  paths are detected automatically.
+                </p>
+              </div>
+
+              <div class="composer" id="composer">
+                <textarea
+                  id="ai-input"
+                  class="composer-input"
+                  rows="6"
+                  spellcheck="false"
+                  data-i18n-placeholder="chatToFolderPlaceholder"
+                  placeholder="Paste the AI reply here…"
+                ></textarea>
+                <div class="composer-bar">
+                  <div class="composer-tools">
+                    <button id="paste-btn" class="pill-btn" type="button">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false">
+                        <path d="M12 5v14" />
+                        <path d="M5 12h14" />
+                      </svg>
+                      <span data-i18n="pasteFromClipboard">Paste from clipboard</span>
+                    </button>
+                    <button id="clear-btn" class="pill-btn" type="button" data-i18n="clearButton">
+                      Clear
+                    </button>
+                  </div>
+                  <button
+                    id="parse-btn"
+                    class="send-btn"
+                    type="button"
+                    aria-label="Parse"
+                    data-i18n-aria="parseButton"
+                    disabled
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                      <path d="M12 19V5" />
+                      <path d="M5 12l7-7 7 7" />
+                    </svg>
+                    <span class="sr-only" data-i18n="parseButton">Parse</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="result-layout" id="result-layout" hidden>
+              <div class="tree-panel">
+                <div class="tree-toolbar">
+                  <span class="selection-status" id="selection-status">0 / 0</span>
+                  <button
+                    id="select-all-btn"
+                    class="btn btn-ghost btn-xs"
+                    type="button"
+                    data-i18n="selectAll"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    id="deselect-all-btn"
+                    class="btn btn-ghost btn-xs"
+                    type="button"
+                    data-i18n="deselectAll"
+                  >
+                    Deselect all
+                  </button>
+                </div>
+                <div class="file-tree" id="file-tree"></div>
+                <div class="actions">
+                  <button
+                    id="write-btn"
+                    class="btn btn-primary"
+                    type="button"
+                    data-i18n="writeToFolder"
+                  >
+                    Write to folder
+                  </button>
+                  <button
+                    id="zip-btn"
+                    class="btn btn-secondary"
+                    type="button"
+                    data-i18n="downloadZip"
+                  >
+                    Download ZIP
+                  </button>
+                </div>
+              </div>
+
+              <div class="preview-panel">
+                <div class="preview-header">
+                  <span class="preview-path" id="preview-path">—</span>
+                  <span class="preview-lang" id="preview-lang"></span>
+                </div>
+                <pre class="preview-content" id="preview-content"><code></code></pre>
+                <p class="preview-empty" id="preview-empty" data-i18n="noPreview">
+                  Select a file to preview it.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- ========== Folder → Chat ========== -->
+          <section class="tab-panel" data-panel="folder-to-chat" id="folder-panel">
+            <div class="folder-zone">
+              <div class="folder-card">
+                <div class="folder-head">
+                  <span class="folder-glyph" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </span>
+                  <div>
+                    <h2 data-i18n="folderToChatHeading">Load a local project</h2>
+                    <p class="hint" data-i18n="folderToChatHint">
+                      Pick a folder — every text file is read and packed into a single prompt you
+                      can paste into your favourite AI.
+                    </p>
+                  </div>
+                </div>
+                <div class="folder-controls">
+                  <button
+                    id="pick-folder-btn"
+                    class="btn btn-primary"
+                    type="button"
+                    data-i18n="selectFolder"
+                  >
+                    Select folder
+                  </button>
+                  <label class="format-field">
+                    <span class="format-label" data-i18n="formatLabel">Format</span>
+                    <select
+                      id="format-select"
+                      class="select"
+                      aria-label="Output format"
+                      data-i18n-aria="formatLabel"
+                    >
+                      <option value="markdown" data-i18n="formatMarkdown">Markdown</option>
+                      <option value="xml" data-i18n="formatXml">XML</option>
+                    </select>
+                  </label>
+                  <button
+                    id="copy-btn"
+                    class="btn btn-secondary"
+                    type="button"
+                    disabled
+                    data-i18n="copyForAI"
+                  >
+                    Copy for AI
+                  </button>
+                </div>
+                <p class="folder-meta" id="folder-meta">No folder loaded yet.</p>
+                <textarea
+                  id="packed-output"
+                  class="text-output"
+                  rows="14"
+                  readonly
+                  spellcheck="false"
+                  data-i18n-placeholder="resultPlaceholder"
+                  placeholder="Packed output will appear here…"
+                ></textarea>
+                <p class="hint small" data-i18n="ignoredNotice">
+                  Automatically ignored: node_modules, .git, dist, .env*, lock files, binary files.
+                </p>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- ================= FAQ modal (split-view help window) ================= -->
+    <div class="modal-overlay" id="faq-modal" hidden>
+      <div
+        class="modal"
+        id="faq-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="faq-title"
+      >
+        <aside class="faq-sidebar">
+          <h2 class="faq-title" id="faq-title" data-i18n="faqTitle">FAQ</h2>
+          <div
+            class="faq-tabs"
+            id="faq-tabs"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="FAQ"
+            data-i18n-aria="faqTitle"
+          >
+            <button
+              class="faq-tab active"
+              id="faq-tab-0"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="faq-pane"
+              tabindex="0"
+            >
+              <span class="faq-tab-num" aria-hidden="true">01</span>
+              <span class="faq-tab-label" data-i18n="faqTab1">Privacy</span>
+            </button>
+            <button
+              class="faq-tab"
+              id="faq-tab-1"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="faq-pane"
+              tabindex="-1"
+            >
+              <span class="faq-tab-num" aria-hidden="true">02</span>
+              <span class="faq-tab-label" data-i18n="faqTab2">AI Reply → Folder</span>
+            </button>
+            <button
+              class="faq-tab"
+              id="faq-tab-2"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="faq-pane"
+              tabindex="-1"
+            >
+              <span class="faq-tab-num" aria-hidden="true">03</span>
+              <span class="faq-tab-label" data-i18n="faqTab3">Browsers</span>
+            </button>
+            <button
+              class="faq-tab"
+              id="faq-tab-3"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="faq-pane"
+              tabindex="-1"
+            >
+              <span class="faq-tab-num" aria-hidden="true">04</span>
+              <span class="faq-tab-label" data-i18n="faqTab4">Folder → Prompt</span>
+            </button>
+          </div>
+        </aside>
+
+        <div class="faq-content">
+          <div class="faq-topbar">
+            <div class="faq-crumbs">
+              <span class="faq-crumb-root" data-i18n="faqTitle">FAQ</span>
+              <svg class="faq-crumb-sep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              <span class="faq-crumb-current" id="faq-crumb-current">Privacy</span>
+            </div>
+            <button
+              id="faq-close"
+              class="icon-btn"
+              type="button"
+              aria-label="Close"
+              data-i18n-aria="faqClose"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M18 6L6 18" />
+                <path d="M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div
+            class="faq-pane"
+            id="faq-pane"
+            role="tabpanel"
+            tabindex="0"
+            aria-labelledby="faq-tab-0"
+          >
+            <div class="faq-pane-inner" id="faq-pane-inner">
+              <h3 class="faq-question" id="faq-question">
+                Security &amp; privacy: how are my files handled?
+              </h3>
+              <div class="faq-answer" id="faq-answer">
+                <p class="faq-answer-p">
+                  Everything is processed 100% locally in your browser. Your code and files are
+                  never uploaded or sent anywhere — there is no backend at all.
+                </p>
+                <p class="faq-answer-p">
+                  Once the page has loaded, all parsing, packing and writing happen on your
+                  device — no account, no telemetry, no network requests with your content.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <noscript>
+      <p style="padding: 24px; text-align: center; font-family: sans-serif">
+        AI Chat2FS requires JavaScript to run. Everything is processed locally in your browser.
+      </p>
+    </noscript>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
