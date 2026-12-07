@@ -1,0 +1,44 @@
+{
+  "name": "ai-chat2fs",
+  "version": "0.1.0",
+  "description": "Convert AI chat replies into local files, and pack local projects into AI prompts. 100% client-side.",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "author": "JOCRAY Lab",
+  "homepage": "https://jocray.github.io/ai-chat2fs/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jocray/ai-chat2fs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jocray/ai-chat2fs/issues"
+  },
+  "keywords": [
+    "ai",
+    "chatgpt",
+    "claude",
+    "deepseek",
+    "file-system-access",
+    "typescript",
+    "vite",
+    "developer-tools",
+    "repomix"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.5",
+    "vite": "^5.4.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
