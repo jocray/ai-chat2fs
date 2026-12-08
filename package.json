@@ -1,6 +1,6 @@
 {
   "name": "ai-chat2fs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Convert AI chat replies into local files, and pack local projects into AI prompts. 100% client-side.",
   "type": "module",
   "private": false,
