@@ -1,10 +1,12 @@
-/**
- * Application entry point — wires the DOM, i18n, theming and both modes.
- */
 import './styles/main.css';
 import { parseAIChat } from './core/parser';
 import { writeFilesToDirectory } from './core/fs-writer';
-import { readDirectoryRecursive, packFilesAsMarkdown, packFilesAsXml } from './core/fs-packer';
+import {
+  readDirectoryRecursive,
+  buildTreeFromFileList,
+  packFilesAsMarkdown,
+  packFilesAsXml,
+} from './core/fs-packer';
 import { createZipFromFiles, downloadBlob } from './core/zip-fallback';
 import { FileTreeView } from './ui/tree-view';
 import { toast } from './ui/notifications';
@@ -25,12 +27,14 @@ const PREVIEW_LIMIT = 40_000;
 const STORAGE_KEY_LANG = 'ai-chat2fs:lang';
 const STORAGE_KEY_THEME = 'ai-chat2fs:theme';
 const STORAGE_KEY_SIDEBAR = 'ai-chat2fs:sidebar';
+const FAQ_CLOSE_DELAY = 220;
 
 interface AppState {
   lang: Language;
   theme: 'light' | 'dark';
   tab: 'chat-to-folder' | 'folder-to-chat';
   files: ParsedFile[];
+  previewFile: ParsedFile | null;
   packedTree: DirectoryNode | null;
   packedResult: string;
   packedFolder: { name: string; count: number } | null;
@@ -43,6 +47,7 @@ const state: AppState = {
   theme: 'dark',
   tab: 'chat-to-folder',
   files: [],
+  previewFile: null,
   packedTree: null,
   packedResult: '',
   packedFolder: null,
@@ -69,9 +74,7 @@ function detectInitialTheme(): 'light' | 'dark' {
 function detectInitialLanguage(): Language {
   const saved = localStorage.getItem(STORAGE_KEY_LANG);
   if (saved === 'en' || saved === 'ru') return saved;
-  const nav = navigator.language.toLowerCase();
-  if (nav.startsWith('ru')) return 'ru';
-  return 'en';
+  return navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
 }
 
 const mobileQuery = window.matchMedia('(max-width: 860px)');
@@ -80,7 +83,6 @@ function isMobile(): boolean {
   return mobileQuery.matches;
 }
 
-/* ---------- DOM references ---------- */
 const appShell = qs<HTMLDivElement>('#app-shell');
 const sidebarCollapseBtn = qs<HTMLButtonElement>('#sidebar-collapse');
 const sidebarOpenBtn = qs<HTMLButtonElement>('#sidebar-open');
@@ -102,11 +104,19 @@ const previewPath = qs<HTMLSpanElement>('#preview-path');
 const previewLang = qs<HTMLSpanElement>('#preview-lang');
 const previewContent = qs<HTMLPreElement>('#preview-content');
 const previewEmpty = qs<HTMLParagraphElement>('#preview-empty');
+const previewCopyBtn = qs<HTMLButtonElement>('#preview-copy-btn');
 const pickFolderBtn = qs<HTMLButtonElement>('#pick-folder-btn');
+const folderFallbackInput = qs<HTMLInputElement>('#folder-fallback-input');
 const formatSelect = qs<HTMLSelectElement>('#format-select');
 const copyBtn = qs<HTMLButtonElement>('#copy-btn');
 const packedOutput = qs<HTMLTextAreaElement>('#packed-output');
 const folderMeta = qs<HTMLParagraphElement>('#folder-meta');
+const themeToggle = qs<HTMLButtonElement>('#theme-toggle');
+const langMenu = qs<HTMLDivElement>('#lang-menu');
+const langMenuBtn = qs<HTMLButtonElement>('#lang-menu-btn');
+const langMenuList = qs<HTMLDivElement>('#lang-menu-list');
+const langMenuCurrent = qs<HTMLSpanElement>('#lang-menu-current');
+const langOptions = Array.from(langMenuList.querySelectorAll<HTMLButtonElement>('.lang-option'));
 const faqBtn = qs<HTMLButtonElement>('#faq-btn');
 const faqModal = qs<HTMLDivElement>('#faq-modal');
 const faqDialog = qs<HTMLDivElement>('#faq-dialog');
@@ -119,17 +129,14 @@ const faqPaneInner = qs<HTMLDivElement>('#faq-pane-inner');
 const faqQuestion = qs<HTMLHeadingElement>('#faq-question');
 const faqAnswer = qs<HTMLDivElement>('#faq-answer');
 
-/* ---------- Tree view ---------- */
 const treeView = new FileTreeView(treeContainer, {
   onFileClick: (file) => showPreview(file),
   onSelectionChange: () => updateSelectionStatus(),
 });
 
-/* ---------- Theme, language, status ---------- */
 function applyTheme(): void {
   document.documentElement.dataset.theme = state.theme;
-  const toggle = document.getElementById('theme-toggle');
-  if (toggle) toggle.textContent = state.theme === 'dark' ? '☾' : '☀';
+  themeToggle.textContent = state.theme === 'dark' ? '☾' : '☀';
 }
 
 function updateWorkspaceTitle(): void {
@@ -151,12 +158,19 @@ function updateFolderMeta(): void {
   }
 }
 
+function syncLangMenu(): void {
+  langMenuCurrent.textContent = state.lang.toUpperCase();
+  for (const option of langOptions) {
+    const active = option.dataset.lang === state.lang;
+    option.classList.toggle('active', active);
+    option.setAttribute('aria-checked', String(active));
+  }
+}
+
 function applyLanguage(): void {
   setLang(state.lang);
   applyTranslations();
-  document.querySelectorAll<HTMLElement>('.lang-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.lang === state.lang);
-  });
+  syncLangMenu();
   updateSelectionStatus();
   updateWorkspaceTitle();
   updateFolderMeta();
@@ -166,17 +180,49 @@ function applyLanguage(): void {
 function updateSelectionStatus(): void {
   const el = document.getElementById('selection-status');
   if (!el) return;
-  const selected = treeView.getSelectedCount();
-  const total = treeView.getTotalCount();
-  el.textContent = t('selectionStatus', { selected, total });
+  el.textContent = t('selectionStatus', {
+    selected: treeView.getSelectedCount(),
+    total: treeView.getTotalCount(),
+  });
 }
 
-/* ---------- Sidebar (collapse on desktop, drawer on mobile) ---------- */
+let langMenuOpen = false;
+
+function openLangMenu(): void {
+  if (langMenuOpen) return;
+  langMenuOpen = true;
+  langMenuList.hidden = false;
+  langMenu.classList.add('lang-menu-open');
+  langMenuBtn.setAttribute('aria-expanded', 'true');
+  const active = langOptions.find((option) => option.dataset.lang === state.lang) ?? langOptions[0];
+  if (active) active.focus();
+}
+
+function closeLangMenu(restoreFocus = false): void {
+  if (!langMenuOpen) return;
+  langMenuOpen = false;
+  langMenuList.hidden = true;
+  langMenu.classList.remove('lang-menu-open');
+  langMenuBtn.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) langMenuBtn.focus();
+}
+
+function toggleLangMenu(): void {
+  if (langMenuOpen) closeLangMenu(true);
+  else openLangMenu();
+}
+
 function setSidebarCollapsed(collapsed: boolean): void {
   state.sidebarCollapsed = collapsed;
   appShell.classList.toggle('sidebar-collapsed', collapsed);
   sidebarCollapseBtn.setAttribute('aria-expanded', String(!collapsed));
+  const labelKey = collapsed ? 'sidebarExpand' : 'sidebarToggle';
+  sidebarCollapseBtn.dataset.i18nAria = labelKey;
+  sidebarCollapseBtn.dataset.i18nTitle = labelKey;
+  sidebarCollapseBtn.setAttribute('aria-label', t(labelKey));
+  sidebarCollapseBtn.title = t(labelKey);
   localStorage.setItem(STORAGE_KEY_SIDEBAR, collapsed ? '1' : '0');
+  if (collapsed) closeLangMenu();
 }
 
 function openMobileSidebar(): void {
@@ -187,6 +233,7 @@ function openMobileSidebar(): void {
 function closeMobileSidebar(): void {
   appShell.classList.remove('sidebar-open');
   sidebarOpenBtn.setAttribute('aria-expanded', 'false');
+  closeLangMenu();
 }
 
 sidebarCollapseBtn.addEventListener('click', () => {
@@ -205,7 +252,46 @@ mobileQuery.addEventListener('change', () => {
   closeMobileSidebar();
 });
 
-/* ---------- FAQ modal (split-view help window) ---------- */
+langMenuBtn.addEventListener('click', toggleLangMenu);
+
+for (const option of langOptions) {
+  option.addEventListener('click', () => {
+    const lang: Language = option.dataset.lang === 'ru' ? 'ru' : 'en';
+    state.lang = lang;
+    localStorage.setItem(STORAGE_KEY_LANG, lang);
+    applyLanguage();
+    closeLangMenu(true);
+  });
+}
+
+langMenuList.addEventListener('keydown', (event) => {
+  const navKeys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+  if (!navKeys.includes(event.key)) return;
+  event.preventDefault();
+  const count = langOptions.length;
+  if (count === 0) return;
+  const activeIndex = langOptions.findIndex((option) => option === document.activeElement);
+  const base = activeIndex === -1 ? 0 : activeIndex;
+  let next = base;
+  if (event.key === 'ArrowDown') next = (base + 1) % count;
+  else if (event.key === 'ArrowUp') next = (base + count - 1) % count;
+  else if (event.key === 'Home') next = 0;
+  else next = count - 1;
+  langOptions[next].focus();
+});
+
+langMenu.addEventListener('focusout', (event) => {
+  const next = event.relatedTarget;
+  if (next instanceof Node && langMenu.contains(next)) return;
+  closeLangMenu();
+});
+
+document.addEventListener('pointerdown', (event) => {
+  if (!langMenuOpen) return;
+  if (event.target instanceof Node && langMenu.contains(event.target)) return;
+  closeLangMenu();
+});
+
 interface FaqItem {
   tab: keyof Strings;
   question: keyof Strings;
@@ -219,7 +305,6 @@ const FAQ_ITEMS: readonly FaqItem[] = [
   { tab: 'faqTab4', question: 'faqQ4', answer: 'faqA4' },
 ];
 
-const FAQ_CLOSE_DELAY = 220;
 const faqLayoutQuery = window.matchMedia('(max-width: 640px)');
 let faqActiveIndex = 0;
 let faqCloseTimer: number | null = null;
@@ -230,10 +315,6 @@ function isFaqOpen(): boolean {
   return !faqModal.hidden;
 }
 
-/**
- * Renders an answer string into the pane. Blank-line-separated blocks become
- * paragraphs; a block made entirely of "1. …" lines becomes a numbered list.
- */
 function renderFaqAnswer(container: HTMLElement, text: string): void {
   container.innerHTML = '';
   for (const block of text.split(/\n{2,}/)) {
@@ -260,6 +341,18 @@ function renderFaqAnswer(container: HTMLElement, text: string): void {
   }
 }
 
+function revealActiveFaqTab(): void {
+  const tab = faqTabs[faqActiveIndex];
+  if (!tab) return;
+  const listRect = faqTabList.getBoundingClientRect();
+  const tabRect = tab.getBoundingClientRect();
+  if (tabRect.left < listRect.left) {
+    faqTabList.scrollLeft -= listRect.left - tabRect.left;
+  } else if (tabRect.right > listRect.right) {
+    faqTabList.scrollLeft += tabRect.right - listRect.right;
+  }
+}
+
 function selectFaqItem(index: number, focusTab = false): void {
   const item = FAQ_ITEMS[index];
   const tab = faqTabs[index];
@@ -279,6 +372,7 @@ function selectFaqItem(index: number, focusTab = false): void {
   faqPaneInner.classList.remove('faq-pane-in');
   void faqPaneInner.offsetWidth;
   faqPaneInner.classList.add('faq-pane-in');
+  window.requestAnimationFrame(revealActiveFaqTab);
   if (focusTab) tab.focus();
 }
 
@@ -295,14 +389,16 @@ function openFaq(): void {
     faqCloseTimer = null;
   }
   if (!faqModal.hidden && faqModal.classList.contains('modal-open')) return;
+  closeLangMenu();
+  closeMobileSidebar();
   faqLastFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   selectFaqItem(0);
   faqModal.hidden = false;
-  // Force a reflow so the entrance transition always plays.
   void faqModal.offsetHeight;
   faqModal.classList.add('modal-open');
   faqBtn.setAttribute('aria-expanded', 'true');
+  syncFaqOrientation();
   const firstTab = faqTabs[0];
   if (firstTab) firstTab.focus();
 }
@@ -329,7 +425,6 @@ faqTabs.forEach((btn, index) => {
   btn.addEventListener('click', () => selectFaqItem(index));
 });
 
-// Roving-tabindex arrow navigation across the question list.
 faqTabList.addEventListener('keydown', (event) => {
   const navKeys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
   if (!navKeys.includes(event.key)) return;
@@ -349,10 +444,11 @@ faqTabList.addEventListener('keydown', (event) => {
   selectFaqItem(next, true);
 });
 
-faqLayoutQuery.addEventListener('change', syncFaqOrientation);
+faqLayoutQuery.addEventListener('change', () => {
+  syncFaqOrientation();
+  window.requestAnimationFrame(revealActiveFaqTab);
+});
 
-// Close on backdrop click — but only when the press started on the backdrop,
-// so dragging a text selection out of the dialog never dismisses it.
 faqModal.addEventListener('pointerdown', (event) => {
   faqBackdropPressed = event.target === faqModal;
 });
@@ -364,6 +460,10 @@ faqModal.addEventListener('click', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    if (langMenuOpen) {
+      closeLangMenu(true);
+      return;
+    }
     if (isFaqOpen()) {
       closeFaq();
       return;
@@ -371,7 +471,6 @@ document.addEventListener('keydown', (event) => {
     closeMobileSidebar();
     return;
   }
-  // Keep keyboard focus inside the FAQ dialog while it is open.
   if (event.key === 'Tab' && isFaqOpen()) {
     const focusables = Array.from(
       faqDialog.querySelectorAll<HTMLElement>(
@@ -392,31 +491,74 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-/* ---------- Preview ---------- */
+function legacyCopyToClipboard(text: string): boolean {
+  const helper = document.createElement('textarea');
+  helper.value = text;
+  helper.setAttribute('readonly', '');
+  helper.style.position = 'fixed';
+  helper.style.top = '-1000px';
+  helper.style.opacity = '0';
+  document.body.appendChild(helper);
+  helper.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  document.body.removeChild(helper);
+  return copied;
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (err) {
+      console.warn(err);
+    }
+  }
+  return legacyCopyToClipboard(text);
+}
+
 function showPreview(file: ParsedFile): void {
+  state.previewFile = file;
   previewEmpty.hidden = true;
   previewPath.textContent = file.path;
   previewLang.textContent = file.language;
+  previewCopyBtn.hidden = false;
+  previewCopyBtn.disabled = false;
   let content = file.content;
   if (content.length > PREVIEW_LIMIT) {
-    content = content.slice(0, PREVIEW_LIMIT) + `\n\n/* ${t('previewTruncated')} */`;
+    content = `${content.slice(0, PREVIEW_LIMIT)}\n\n… ${t('previewTruncated')}`;
   }
-  const code = previewContent.querySelector('code') ?? document.createElement('code');
+  let code = previewContent.querySelector('code');
+  if (!code) {
+    code = document.createElement('code');
+    previewContent.replaceChildren(code);
+  }
   code.textContent = content;
-  if (!code.parentElement) {
-    previewContent.innerHTML = '';
-    previewContent.appendChild(code);
-  }
 }
 
 function clearPreview(): void {
+  state.previewFile = null;
   previewPath.textContent = '—';
   previewLang.textContent = '';
-  previewContent.innerHTML = '<code></code>';
+  previewCopyBtn.disabled = true;
+  previewCopyBtn.hidden = true;
+  previewContent.replaceChildren(document.createElement('code'));
   previewEmpty.hidden = false;
 }
 
-/* ---------- Tab switching ---------- */
+previewCopyBtn.addEventListener('click', async () => {
+  const file = state.previewFile;
+  if (!file) return;
+  const copied = await copyToClipboard(file.content);
+  if (copied) toast(t('copiedToClipboard'), 'success');
+  else toast(t('copyFailed'), 'error');
+});
+
 function setActiveTab(tab: AppState['tab']): void {
   state.tab = tab;
   document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
@@ -431,9 +573,21 @@ function setActiveTab(tab: AppState['tab']): void {
   updateWorkspaceTitle();
 }
 
-/* ---------- Chat → Folder ---------- */
 function syncSendButton(): void {
   parseBtn.disabled = aiInput.value.trim().length === 0;
+}
+
+function hasActiveSession(): boolean {
+  return (
+    aiInput.value.trim().length > 0 ||
+    state.files.length > 0 ||
+    state.packedTree !== null ||
+    state.packedResult.length > 0
+  );
+}
+
+function syncNewSessionButton(): void {
+  newSessionBtn.disabled = !hasActiveSession();
 }
 
 function runParse(): void {
@@ -453,12 +607,16 @@ function runParse(): void {
   chatPanel.classList.add('has-files');
   clearPreview();
   updateSelectionStatus();
+  syncNewSessionButton();
   toast(t('filesDetected', { n: files.length }), 'success');
 }
 
 parseBtn.addEventListener('click', runParse);
 
-aiInput.addEventListener('input', syncSendButton);
+aiInput.addEventListener('input', () => {
+  syncSendButton();
+  syncNewSessionButton();
+});
 
 aiInput.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -479,6 +637,7 @@ pasteBtn.addEventListener('click', async () => {
     }
     aiInput.value = text;
     syncSendButton();
+    syncNewSessionButton();
     runParse();
   } catch (err) {
     toast(t('clipboardDenied'), 'warning', { duration: 5000 });
@@ -496,6 +655,7 @@ clearBtn.addEventListener('click', () => {
   clearPreview();
   updateSelectionStatus();
   syncSendButton();
+  syncNewSessionButton();
   aiInput.focus();
 });
 
@@ -510,10 +670,12 @@ newSessionBtn.addEventListener('click', () => {
   state.packedResult = '';
   state.packedFolder = null;
   packedOutput.value = '';
+  folderFallbackInput.value = '';
   copyBtn.disabled = true;
   updateSelectionStatus();
   updateFolderMeta();
   syncSendButton();
+  syncNewSessionButton();
   setActiveTab('chat-to-folder');
   if (isMobile()) closeMobileSidebar();
   toast(t('sessionCleared'), 'info');
@@ -539,28 +701,32 @@ writeBtn.addEventListener('click', async () => {
     toast(t('nothingSelected'), 'warning');
     return;
   }
+  let dirHandle: FileSystemDirectoryHandle;
   try {
-    const dirHandle = await window.showDirectoryPicker!({ mode: 'readwrite' });
-    writeBtn.disabled = true;
-    const originalLabel = writeBtn.textContent ?? '';
+    dirHandle = await window.showDirectoryPicker!({ mode: 'readwrite' });
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      toast(t('writeError'), 'error');
+      console.error(err);
+    }
+    return;
+  }
+  writeBtn.disabled = true;
+  try {
     const result = await writeFilesToDirectory(dirHandle, state.files, {
       onProgress: ({ index, total }) => {
         writeBtn.textContent = `${t('writing')} ${index}/${total}`;
       },
     });
-    writeBtn.disabled = false;
-    writeBtn.textContent = originalLabel;
-    if (result.written > 0) {
-      toast(t('writeSuccess', { n: result.written }), 'success');
-    } else {
-      toast(t('writeError'), 'error');
-    }
+    if (result.written > 0) toast(t('writeSuccess', { n: result.written }), 'success');
+    else toast(t('writeError'), 'error');
+    if (result.errors.length > 0) console.warn(result.errors);
   } catch (err) {
-    writeBtn.disabled = false;
-    writeBtn.textContent = t('writeToFolder');
-    if (err instanceof DOMException && err.name === 'AbortError') return;
     toast(t('writeError'), 'error');
     console.error(err);
+  } finally {
+    writeBtn.disabled = false;
+    writeBtn.textContent = t('writeToFolder');
   }
 });
 
@@ -579,7 +745,6 @@ zipBtn.addEventListener('click', async () => {
   }
 });
 
-/* ---------- Folder → Chat ---------- */
 async function regeneratePacked(): Promise<void> {
   if (!state.packedTree) {
     state.packedResult = '';
@@ -596,35 +761,6 @@ async function regeneratePacked(): Promise<void> {
   copyBtn.disabled = content.length === 0;
 }
 
-pickFolderBtn.addEventListener('click', async () => {
-  if (!hasFileSystemAccess()) {
-    toast(t('browserUnsupported'), 'error', { duration: 6000 });
-    return;
-  }
-  try {
-    const dirHandle = await window.showDirectoryPicker!({ mode: 'read' });
-    pickFolderBtn.disabled = true;
-    pickFolderBtn.textContent = t('readingFolder');
-    const tree = await readDirectoryRecursive(dirHandle);
-    state.packedTree = tree;
-    await regeneratePacked();
-    const fileCount = countFiles(tree);
-    state.packedFolder = { name: dirHandle.name, count: fileCount };
-    updateFolderMeta();
-    toast(t('folderLoaded', { n: fileCount, folder: dirHandle.name }), 'success');
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      // user cancelled
-    } else {
-      toast(t('readingError'), 'error');
-      console.error(err);
-    }
-  } finally {
-    pickFolderBtn.disabled = false;
-    pickFolderBtn.textContent = t('selectFolder');
-  }
-});
-
 function countFiles(node: DirectoryNode): number {
   let count = 0;
   for (const child of node.children) {
@@ -633,6 +769,68 @@ function countFiles(node: DirectoryNode): number {
   }
   return count;
 }
+
+async function loadPackedTree(tree: DirectoryNode, folderName: string): Promise<void> {
+  const fileCount = countFiles(tree);
+  if (fileCount === 0) {
+    toast(t('folderFallbackEmpty'), 'warning', { duration: 5000 });
+    return;
+  }
+  state.packedTree = tree;
+  await regeneratePacked();
+  state.packedFolder = { name: folderName, count: fileCount };
+  updateFolderMeta();
+  syncNewSessionButton();
+  toast(t('folderLoaded', { n: fileCount, folder: folderName }), 'success');
+}
+
+pickFolderBtn.addEventListener('click', async () => {
+  if (!hasFileSystemAccess()) {
+    folderFallbackInput.value = '';
+    folderFallbackInput.click();
+    return;
+  }
+  let dirHandle: FileSystemDirectoryHandle;
+  try {
+    dirHandle = await window.showDirectoryPicker!({ mode: 'read' });
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      toast(t('readingError'), 'error');
+      console.error(err);
+    }
+    return;
+  }
+  pickFolderBtn.disabled = true;
+  pickFolderBtn.textContent = t('readingFolder');
+  try {
+    const tree = await readDirectoryRecursive(dirHandle);
+    await loadPackedTree(tree, dirHandle.name);
+  } catch (err) {
+    toast(t('readingError'), 'error');
+    console.error(err);
+  } finally {
+    pickFolderBtn.disabled = false;
+    pickFolderBtn.textContent = t('selectFolder');
+  }
+});
+
+folderFallbackInput.addEventListener('change', async () => {
+  const list = folderFallbackInput.files;
+  if (!list || list.length === 0) return;
+  pickFolderBtn.disabled = true;
+  pickFolderBtn.textContent = t('readingFolder');
+  try {
+    const tree = buildTreeFromFileList(list);
+    await loadPackedTree(tree, tree.name);
+  } catch (err) {
+    toast(t('readingError'), 'error');
+    console.error(err);
+  } finally {
+    pickFolderBtn.disabled = false;
+    pickFolderBtn.textContent = t('selectFolder');
+    folderFallbackInput.value = '';
+  }
+});
 
 formatSelect.addEventListener('change', async () => {
   state.format = formatSelect.value === 'xml' ? 'xml' : 'markdown';
@@ -650,23 +848,15 @@ copyBtn.addEventListener('click', async () => {
     toast(t('noFolderSelected'), 'warning');
     return;
   }
-  try {
-    await navigator.clipboard.writeText(state.packedResult);
+  const copied = await copyToClipboard(state.packedResult);
+  if (copied) {
     toast(t('copiedToClipboard'), 'success');
-  } catch (err) {
-    // Fallback for insecure contexts
+  } else {
+    toast(t('copyFailed'), 'error');
+    packedOutput.focus();
     packedOutput.select();
-    const ok = document.execCommand('copy');
-    if (ok) toast(t('copiedToClipboard'), 'success');
-    else {
-      toast(t('copyFailed'), 'error');
-      console.error(err);
-    }
   }
 });
-
-/* ---------- Header buttons ---------- */
-const themeToggle = qs<HTMLButtonElement>('#theme-toggle');
 
 themeToggle.addEventListener('click', () => {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
@@ -674,16 +864,6 @@ themeToggle.addEventListener('click', () => {
   applyTheme();
 });
 
-document.querySelectorAll<HTMLElement>('.lang-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const lang = btn.dataset.lang === 'ru' ? 'ru' : 'en';
-    state.lang = lang;
-    localStorage.setItem(STORAGE_KEY_LANG, lang);
-    applyLanguage();
-  });
-});
-
-/* ---------- Sidebar navigation (tab buttons) ---------- */
 document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.tab === 'folder-to-chat' ? 'folder-to-chat' : 'chat-to-folder';
@@ -692,27 +872,25 @@ document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
   });
 });
 
-/* ---------- Boot ---------- */
 function boot(): void {
   state.theme = detectInitialTheme();
   state.lang = detectInitialLanguage();
   state.sidebarCollapsed = localStorage.getItem(STORAGE_KEY_SIDEBAR) === '1';
-  appShell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
-  sidebarCollapseBtn.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
   applyTheme();
   applyLanguage();
+  setSidebarCollapsed(state.sidebarCollapsed);
   setActiveTab(state.tab);
   clearPreview();
   formatSelect.value = state.format;
   copyBtn.disabled = true;
   syncSendButton();
+  syncNewSessionButton();
   updateFolderMeta();
   syncFaqOrientation();
   if (!hasFileSystemAccess()) {
     writeBtn.classList.add('btn-warn');
-    pickFolderBtn.classList.add('btn-warn');
-    setTimeout(() => {
-      toast(t('browserUnsupported'), 'warning', { duration: 7000 });
+    window.setTimeout(() => {
+      toast(t('browserFallbackNotice'), 'warning', { duration: 7000 });
     }, 800);
   }
 }
