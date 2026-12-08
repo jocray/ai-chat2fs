@@ -1,17 +1,21 @@
 /**
  * Reads a user-selected directory recursively (respecting ignore rules)
  * and packs every text file into a single prompt-friendly payload.
+ * Supports both the File System Access API and a plain FileList fallback.
  */
 import type { DirectoryNode, FileNode } from '../types';
 import { shouldIgnoreDirectory, shouldIgnoreFile, languageFromPath } from './ignore';
 
-const DEFAULT_MAX_FILE_SIZE = 1024 * 1024; // 1 MiB per file
+const DEFAULT_MAX_FILE_SIZE = 1024 * 1024;
 
 interface PackOptions {
-  /** Skip files larger than this (in bytes). Default: 1 MiB. */
   maxFileSize?: number;
-  /** Called after each file is read. */
   onProgress?: (info: { path: string; index: number; total: number }) => void;
+}
+
+interface FileListTreeOptions {
+  maxFileSize?: number;
+  rootName?: string;
 }
 
 interface CollectedFile {
@@ -19,13 +23,15 @@ interface CollectedFile {
   content: string;
 }
 
-async function listEntries(handle: FileSystemDirectoryHandle): Promise<Array<[string, FileSystemHandle]>> {
+async function listEntries(
+  handle: FileSystemDirectoryHandle,
+): Promise<Array<[string, FileSystemHandle]>> {
   const out: Array<[string, FileSystemHandle]> = [];
-  // `entries()` is part of the File System Access spec but may be missing from
-  // older TypeScript DOM libs, so we safely cast here.
-  const iterator = (handle as unknown as {
-    entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
-  }).entries();
+  const iterator = (
+    handle as unknown as {
+      entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
+    }
+  ).entries();
   for await (const entry of iterator) {
     out.push(entry);
   }
@@ -58,23 +64,15 @@ async function walk(
   onFile: () => void,
 ): Promise<void> {
   const entries = await listEntries(handle);
-
   for (const [name, childHandle] of entries) {
     if (childHandle.kind === 'directory') {
       if (shouldIgnoreDirectory(name)) continue;
-
-      const subNode: DirectoryNode = {
-        name,
-        kind: 'directory',
-        children: [],
-      };
-
+      const subNode: DirectoryNode = { name, kind: 'directory', children: [] };
       await walk(childHandle as FileSystemDirectoryHandle, subNode, onFile);
       sortChildren(subNode);
       parent.children.push(subNode);
     } else {
       if (shouldIgnoreFile(name)) continue;
-
       parent.children.push({
         name,
         kind: 'file',
@@ -92,6 +90,99 @@ function sortChildren(node: DirectoryNode): void {
   });
 }
 
+function sortTree(node: DirectoryNode): void {
+  sortChildren(node);
+  for (const child of node.children) {
+    if (child.kind === 'directory') sortTree(child);
+  }
+}
+
+function relativePathOf(file: File): string {
+  const withRelativePath = file as File & { webkitRelativePath?: string };
+  const relative = withRelativePath.webkitRelativePath;
+  return relative && relative.trim().length > 0 ? relative : file.name;
+}
+
+function pathSegmentsOf(file: File): string[] {
+  return relativePathOf(file)
+    .split(/[\\/]+/)
+    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+function detectRootName(files: readonly File[]): string | null {
+  for (const file of files) {
+    const segments = pathSegmentsOf(file);
+    if (segments.length > 1) return segments[0];
+  }
+  return null;
+}
+
+function ensureChildDirectory(parent: DirectoryNode, name: string): DirectoryNode {
+  for (const child of parent.children) {
+    if (child.kind === 'directory' && child.name === name) return child;
+  }
+  const created: DirectoryNode = { name, kind: 'directory', children: [] };
+  parent.children.push(created);
+  return created;
+}
+
+function pruneEmptyDirectories(node: DirectoryNode): void {
+  const kept: Array<DirectoryNode | FileNode> = [];
+  for (const child of node.children) {
+    if (child.kind === 'directory') {
+      pruneEmptyDirectories(child);
+      if (child.children.length === 0) continue;
+    }
+    kept.push(child);
+  }
+  node.children = kept;
+}
+
+/**
+ * Builds a virtual {@link DirectoryNode} from a `webkitdirectory` FileList,
+ * applying exactly the same ignore rules and size limit as the native reader.
+ */
+export function buildTreeFromFileList(
+  files: FileList | readonly File[],
+  options: FileListTreeOptions = {},
+): DirectoryNode {
+  const maxSize = options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE;
+  const entries = Array.from(files);
+  const rootName = options.rootName ?? detectRootName(entries) ?? 'project';
+  const root: DirectoryNode = { name: rootName, kind: 'directory', children: [] };
+
+  for (const file of entries) {
+    let segments = pathSegmentsOf(file);
+    if (segments.length > 1 && segments[0] === rootName) segments = segments.slice(1);
+    if (segments.length === 0) continue;
+
+    const fileName = segments[segments.length - 1];
+    const directorySegments = segments.slice(0, -1);
+
+    if (shouldIgnoreFile(fileName)) continue;
+    if (file.size > maxSize) continue;
+    if (directorySegments.some((segment) => shouldIgnoreDirectory(segment))) continue;
+
+    let cursor = root;
+    for (const segment of directorySegments) {
+      cursor = ensureChildDirectory(cursor, segment);
+    }
+    if (cursor.children.some((child) => child.kind === 'file' && child.name === fileName)) continue;
+
+    cursor.children.push({ name: fileName, kind: 'file', file });
+  }
+
+  pruneEmptyDirectories(root);
+  sortTree(root);
+  return root;
+}
+
+async function resolveFile(node: FileNode): Promise<File> {
+  if (node.file) return node.file;
+  if (node.handle) return node.handle.getFile();
+  throw new Error(`No readable source for ${node.name}`);
+}
+
 async function collectFiles(
   node: DirectoryNode,
   basePath: string,
@@ -101,11 +192,9 @@ async function collectFiles(
 ): Promise<void> {
   for (const child of node.children) {
     const path = basePath ? `${basePath}/${child.name}` : child.name;
-
     if (child.kind === 'file') {
-      const fileNode = child as FileNode;
       try {
-        const file = await fileNode.handle.getFile();
+        const file = await resolveFile(child);
         if (file.size > maxSize) continue;
         const content = await file.text();
         out.push({ path, content });
@@ -125,22 +214,33 @@ function renderTree(node: DirectoryNode): string {
   return lines.join('\n');
 }
 
-function renderChildren(children: DirectoryNode['children'], prefix: string, lines: string[]): void {
+function renderChildren(
+  children: DirectoryNode['children'],
+  prefix: string,
+  lines: string[],
+): void {
   children.forEach((child, i) => {
     const isLast = i === children.length - 1;
     const connector = isLast ? '└── ' : '├── ';
     const suffix = child.kind === 'directory' ? '/' : '';
     lines.push(`${prefix}${connector}${child.name}${suffix}`);
-
     if (child.kind === 'directory') {
       renderChildren(child.children, prefix + (isLast ? '    ' : '│   '), lines);
     }
   });
 }
 
-function fenceForPath(path: string): string {
-  const lang = languageFromPath(path);
-  return '```' + (lang === 'text' ? '' : lang);
+function fenceSequenceFor(content: string): string {
+  let longestRun = 0;
+  for (const match of content.matchAll(/`{3,}/g)) {
+    longestRun = Math.max(longestRun, match[0].length);
+  }
+  return '`'.repeat(Math.max(3, longestRun + 1));
+}
+
+function languageSuffixFor(path: string): string {
+  const language = languageFromPath(path);
+  return language === 'text' ? '' : language;
 }
 
 export async function packFilesAsMarkdown(
@@ -164,11 +264,13 @@ export async function packFilesAsMarkdown(
   out.push('');
 
   for (const file of files) {
+    const body = file.content.replace(/\n+$/, '');
+    const fence = fenceSequenceFor(body);
     out.push(`### ${file.path}`);
     out.push('');
-    out.push(fenceForPath(file.path));
-    out.push(file.content.replace(/\n+$/, ''));
-    out.push('```');
+    out.push(fence + languageSuffixFor(file.path));
+    out.push(body);
+    out.push(fence);
     out.push('');
   }
 
@@ -176,10 +278,7 @@ export async function packFilesAsMarkdown(
 }
 
 function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function escapeXmlAttr(value: string): string {
@@ -214,6 +313,5 @@ export async function packFilesAsXml(
 
   out.push('  </files>');
   out.push('</project>');
-
   return out.join('\n');
 }
