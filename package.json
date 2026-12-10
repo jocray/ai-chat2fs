@@ -1,7 +1,7 @@
 {
   "name": "ai-chat2fs",
-  "version": "0.1.1",
-  "description": "Convert AI chat replies into local files, and pack local projects into AI prompts. 100% client-side.",
+  "version": "0.2.0",
+  "description": "Convert AI chat replies into local files, pack local projects into AI prompts, and chat with a BYOK coding agent. 100% client-side.",
   "type": "module",
   "private": false,
   "license": "MIT",
@@ -23,7 +23,10 @@
     "typescript",
     "vite",
     "developer-tools",
-    "repomix"
+    "repomix",
+    "byok",
+    "agent",
+    "prompt-library"
   ],
   "scripts": {
     "dev": "vite",
