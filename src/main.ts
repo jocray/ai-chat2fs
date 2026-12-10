@@ -8,31 +8,32 @@ import {
   packFilesAsXml,
 } from './core/fs-packer';
 import { createZipFromFiles, downloadBlob } from './core/zip-fallback';
+import { copyText } from './core/clipboard';
+import { countDirectoryFiles, hasFileSystemAccess, pickDirectory } from './core/fs-access';
 import { FileTreeView } from './ui/tree-view';
 import { toast } from './ui/notifications';
 import { applyTranslations, setLang, t, type Strings } from './ui/i18n';
-import type { DirectoryNode, Language, PackFormat, ParsedFile } from './types';
-
-declare global {
-  interface Window {
-    showDirectoryPicker?: (options?: {
-      id?: string;
-      mode?: 'read' | 'readwrite';
-      startIn?: FileSystemHandle | string;
-    }) => Promise<FileSystemDirectoryHandle>;
-  }
-}
+import { AgentView } from './ui/agent-view';
+import { LibraryView } from './ui/library-view';
+import type {
+  DirectoryNode,
+  Language,
+  PackFormat,
+  ParsedFile,
+  WorkspaceTab,
+} from './types';
 
 const PREVIEW_LIMIT = 40_000;
 const STORAGE_KEY_LANG = 'ai-chat2fs:lang';
 const STORAGE_KEY_THEME = 'ai-chat2fs:theme';
 const STORAGE_KEY_SIDEBAR = 'ai-chat2fs:sidebar';
 const FAQ_CLOSE_DELAY = 220;
+const SUPPORTED_LANGUAGES: readonly Language[] = ['en', 'ru', 'zh', 'es', 'fr', 'ar'];
 
 interface AppState {
   lang: Language;
   theme: 'light' | 'dark';
-  tab: 'chat-to-folder' | 'folder-to-chat';
+  tab: WorkspaceTab;
   files: ParsedFile[];
   previewFile: ParsedFile | null;
   packedTree: DirectoryNode | null;
@@ -55,14 +56,37 @@ const state: AppState = {
   sidebarCollapsed: false,
 };
 
+const TAB_TITLE_KEYS: Record<WorkspaceTab, keyof Strings> = {
+  'chat-to-folder': 'tabChatToFolder',
+  'folder-to-chat': 'tabFolderToChat',
+  agent: 'tabAgent',
+  library: 'tabLibrary',
+};
+
+function tabFromValue(value: string | undefined): WorkspaceTab {
+  if (value === 'folder-to-chat' || value === 'agent' || value === 'library') return value;
+  return 'chat-to-folder';
+}
+
+function isLanguage(value: string | undefined): value is Language {
+  return typeof value === 'string' && (SUPPORTED_LANGUAGES as readonly string[]).includes(value);
+}
+
 function qs<T extends HTMLElement>(selector: string): T {
   const el = document.querySelector<T>(selector);
   if (!el) throw new Error(`Missing element: ${selector}`);
   return el;
 }
 
-function hasFileSystemAccess(): boolean {
-  return typeof window.showDirectoryPicker === 'function';
+function hydrateStaticIcons(): void {
+  document.querySelectorAll<HTMLElement>('[data-icon]').forEach((node) => {
+    const name = node.dataset.icon;
+    if (!name) return;
+    node.style.setProperty(
+      '--icon-url',
+      `url('${import.meta.env.BASE_URL}image/icons/${name}.svg')`,
+    );
+  });
 }
 
 function detectInitialTheme(): 'light' | 'dark' {
@@ -73,8 +97,10 @@ function detectInitialTheme(): 'light' | 'dark' {
 
 function detectInitialLanguage(): Language {
   const saved = localStorage.getItem(STORAGE_KEY_LANG);
-  if (saved === 'en' || saved === 'ru') return saved;
-  return navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  if (saved !== null && isLanguage(saved)) return saved;
+  const nav = navigator.language.toLowerCase();
+  const match = SUPPORTED_LANGUAGES.find((lang) => nav.startsWith(lang));
+  return match ?? 'en';
 }
 
 const mobileQuery = window.matchMedia('(max-width: 860px)');
@@ -134,15 +160,24 @@ const treeView = new FileTreeView(treeContainer, {
   onSelectionChange: () => updateSelectionStatus(),
 });
 
+const agentView = new AgentView(qs<HTMLDivElement>('#agent-root'));
+
+const libraryView = new LibraryView(qs<HTMLDivElement>('#library-root'), {
+  onUseInAgent: (preset) => {
+    agentView.startWithPreset(preset);
+    setActiveTab('agent');
+    if (isMobile()) closeMobileSidebar();
+    toast(t('agentPresetApplied'), 'success');
+  },
+});
+
 function applyTheme(): void {
   document.documentElement.dataset.theme = state.theme;
   themeToggle.textContent = state.theme === 'dark' ? '☾' : '☀';
 }
 
 function updateWorkspaceTitle(): void {
-  workspaceTitle.textContent = t(
-    state.tab === 'chat-to-folder' ? 'tabChatToFolder' : 'tabFolderToChat',
-  );
+  workspaceTitle.textContent = t(TAB_TITLE_KEYS[state.tab]);
 }
 
 function updateFolderMeta(): void {
@@ -167,14 +202,28 @@ function syncLangMenu(): void {
   }
 }
 
+function syncCollapsedTooltips(): void {
+  document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
+    btn.dataset.tooltip = t(TAB_TITLE_KEYS[tabFromValue(btn.dataset.tab)]);
+  });
+  newSessionBtn.dataset.tooltip = t('newSession');
+  themeToggle.dataset.tooltip = t('themeToggle');
+  langMenuBtn.dataset.tooltip = t('languageChoose');
+  const labBadge = document.querySelector<HTMLElement>('.lab-badge');
+  if (labBadge) labBadge.dataset.tooltip = 'JOCRAY Lab · GitHub';
+}
+
 function applyLanguage(): void {
   setLang(state.lang);
   applyTranslations();
   syncLangMenu();
+  syncCollapsedTooltips();
   updateSelectionStatus();
   updateWorkspaceTitle();
   updateFolderMeta();
   selectFaqItem(faqActiveIndex);
+  agentView.refreshLanguage();
+  libraryView.refreshLanguage();
 }
 
 function updateSelectionStatus(): void {
@@ -256,7 +305,8 @@ langMenuBtn.addEventListener('click', toggleLangMenu);
 
 for (const option of langOptions) {
   option.addEventListener('click', () => {
-    const lang: Language = option.dataset.lang === 'ru' ? 'ru' : 'en';
+    const value = option.dataset.lang;
+    const lang: Language = isLanguage(value) ? value : 'en';
     state.lang = lang;
     localStorage.setItem(STORAGE_KEY_LANG, lang);
     applyLanguage();
@@ -303,6 +353,8 @@ const FAQ_ITEMS: readonly FaqItem[] = [
   { tab: 'faqTab2', question: 'faqQ2', answer: 'faqA2' },
   { tab: 'faqTab3', question: 'faqQ3', answer: 'faqA3' },
   { tab: 'faqTab4', question: 'faqQ4', answer: 'faqA4' },
+  { tab: 'faqTab5', question: 'faqQ5', answer: 'faqA5' },
+  { tab: 'faqTab6', question: 'faqQ6', answer: 'faqA6' },
 ];
 
 const faqLayoutQuery = window.matchMedia('(max-width: 640px)');
@@ -491,37 +543,6 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-function legacyCopyToClipboard(text: string): boolean {
-  const helper = document.createElement('textarea');
-  helper.value = text;
-  helper.setAttribute('readonly', '');
-  helper.style.position = 'fixed';
-  helper.style.top = '-1000px';
-  helper.style.opacity = '0';
-  document.body.appendChild(helper);
-  helper.select();
-  let copied = false;
-  try {
-    copied = document.execCommand('copy');
-  } catch {
-    copied = false;
-  }
-  document.body.removeChild(helper);
-  return copied;
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (err) {
-      console.warn(err);
-    }
-  }
-  return legacyCopyToClipboard(text);
-}
-
 function showPreview(file: ParsedFile): void {
   state.previewFile = file;
   previewEmpty.hidden = true;
@@ -554,12 +575,12 @@ function clearPreview(): void {
 previewCopyBtn.addEventListener('click', async () => {
   const file = state.previewFile;
   if (!file) return;
-  const copied = await copyToClipboard(file.content);
+  const copied = await copyText(file.content);
   if (copied) toast(t('copiedToClipboard'), 'success');
   else toast(t('copyFailed'), 'error');
 });
 
-function setActiveTab(tab: AppState['tab']): void {
+function setActiveTab(tab: WorkspaceTab): void {
   state.tab = tab;
   document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -579,7 +600,6 @@ function syncSendButton(): void {
 
 function hasActiveSession(): boolean {
   return (
-    aiInput.value.trim().length > 0 ||
     state.files.length > 0 ||
     state.packedTree !== null ||
     state.packedResult.length > 0
@@ -701,16 +721,15 @@ writeBtn.addEventListener('click', async () => {
     toast(t('nothingSelected'), 'warning');
     return;
   }
-  let dirHandle: FileSystemDirectoryHandle;
+  let dirHandle: FileSystemDirectoryHandle | null;
   try {
-    dirHandle = await window.showDirectoryPicker!({ mode: 'readwrite' });
+    dirHandle = await pickDirectory('readwrite');
   } catch (err) {
-    if (!(err instanceof DOMException && err.name === 'AbortError')) {
-      toast(t('writeError'), 'error');
-      console.error(err);
-    }
+    toast(t('writeError'), 'error');
+    console.error(err);
     return;
   }
+  if (!dirHandle) return;
   writeBtn.disabled = true;
   try {
     const result = await writeFilesToDirectory(dirHandle, state.files, {
@@ -761,17 +780,8 @@ async function regeneratePacked(): Promise<void> {
   copyBtn.disabled = content.length === 0;
 }
 
-function countFiles(node: DirectoryNode): number {
-  let count = 0;
-  for (const child of node.children) {
-    if (child.kind === 'file') count++;
-    else count += countFiles(child);
-  }
-  return count;
-}
-
 async function loadPackedTree(tree: DirectoryNode, folderName: string): Promise<void> {
-  const fileCount = countFiles(tree);
+  const fileCount = countDirectoryFiles(tree);
   if (fileCount === 0) {
     toast(t('folderFallbackEmpty'), 'warning', { duration: 5000 });
     return;
@@ -790,16 +800,15 @@ pickFolderBtn.addEventListener('click', async () => {
     folderFallbackInput.click();
     return;
   }
-  let dirHandle: FileSystemDirectoryHandle;
+  let dirHandle: FileSystemDirectoryHandle | null;
   try {
-    dirHandle = await window.showDirectoryPicker!({ mode: 'read' });
+    dirHandle = await pickDirectory('read');
   } catch (err) {
-    if (!(err instanceof DOMException && err.name === 'AbortError')) {
-      toast(t('readingError'), 'error');
-      console.error(err);
-    }
+    toast(t('readingError'), 'error');
+    console.error(err);
     return;
   }
+  if (!dirHandle) return;
   pickFolderBtn.disabled = true;
   pickFolderBtn.textContent = t('readingFolder');
   try {
@@ -848,7 +857,7 @@ copyBtn.addEventListener('click', async () => {
     toast(t('noFolderSelected'), 'warning');
     return;
   }
-  const copied = await copyToClipboard(state.packedResult);
+  const copied = await copyText(state.packedResult);
   if (copied) {
     toast(t('copiedToClipboard'), 'success');
   } else {
@@ -866,13 +875,13 @@ themeToggle.addEventListener('click', () => {
 
 document.querySelectorAll<HTMLElement>('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const tab = btn.dataset.tab === 'folder-to-chat' ? 'folder-to-chat' : 'chat-to-folder';
-    setActiveTab(tab);
+    setActiveTab(tabFromValue(btn.dataset.tab));
     if (isMobile()) closeMobileSidebar();
   });
 });
 
 function boot(): void {
+  hydrateStaticIcons();
   state.theme = detectInitialTheme();
   state.lang = detectInitialLanguage();
   state.sidebarCollapsed = localStorage.getItem(STORAGE_KEY_SIDEBAR) === '1';
